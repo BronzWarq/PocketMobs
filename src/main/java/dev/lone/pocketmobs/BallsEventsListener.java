@@ -16,7 +16,6 @@ import org.bukkit.event.EventHandler;
 import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
 import org.bukkit.event.block.Action;
-import org.bukkit.event.entity.CreatureSpawnEvent;
 import org.bukkit.event.entity.EntityDamageByEntityEvent;
 import org.bukkit.event.entity.ProjectileHitEvent;
 import org.bukkit.event.inventory.InventoryPickupItemEvent;
@@ -29,7 +28,7 @@ import org.bukkit.metadata.FixedMetadataValue;
 import org.bukkit.util.Vector;
 
 import java.util.HashMap;
-import java.util.UUID;
+import java.util.logging.Level;
 
 public class BallsEventsListener implements Listener
 {
@@ -39,8 +38,6 @@ public class BallsEventsListener implements Listener
     HashMap<Integer, Item> balls = new HashMap<>();
     //drop entity id, player
     HashMap<Integer, Player> ballsByPlayer = new HashMap<>();
-    //mob UUID, Item drop
-    static HashMap<UUID, Item> ballsByMob = new HashMap<>();
 
     @EventHandler
     private void onPlayerInteract(PlayerInteractEvent e)
@@ -134,21 +131,20 @@ public class BallsEventsListener implements Listener
         damager.remove();
 
         int PBCatch = damager.getMetadata("PBCatch").get(0).asInt();
-        Item ballEntity = balls.get(PBCatch);
+        Item ballEntity = balls.remove(PBCatch);
+        Player player = ballsByPlayer.remove(PBCatch);
+        boolean cancelled = e.isCancelled();
+        e.setCancelled(true);
+        if (ballEntity == null || !ballEntity.isValid()) return;
 
-        //not your claim
-        if (e.isCancelled())
+        if (cancelled || player == null || !player.isOnline())
         {
-            ballEntity.teleport(ballsByPlayer.get(PBCatch));
+            if (player != null && player.isOnline()) ballEntity.teleport(player);
             ballEntity.setVelocity(new Vector(0, 0, 0));
             return;
         }
 
-        e.setCancelled(true);
-
         Ball settings = Main.inst.ballsManager.byItemStack(ballEntity.getItemStack());
-
-        Player player = ballsByPlayer.get(PBCatch);
         if (
                 e.getEntityType() != EntityType.UNKNOWN &&
                         e.getEntityType() != EntityType.PLAYER &&
@@ -188,15 +184,25 @@ public class BallsEventsListener implements Listener
             }
             else
             {
+                ItemStack caught;
+                try {
+                    caught = Ball.catchMob(ballItemStack.clone(), mobEntity);
+                    if (!Ball.hasMob(caught)) throw new IllegalStateException("The ball is missing the serialized mob");
+                    ballEntity.setItemStack(caught);
+                } catch (RuntimeException error) {
+                    Main.inst.getLogger().log(Level.WARNING, "Could not save captured mob", error);
+                    ballEntity.teleport(player);
+                    ballEntity.setVelocity(new Vector(0, 0, 0));
+                    return;
+                }
+                Location captureLocation = mobEntity.getLocation();
                 mobEntity.remove();
 
-                ballEntity.setItemStack(Ball.catchMob(ballItemStack, mobEntity));
-
-                ballEntity.teleport(mobEntity.getLocation());
+                ballEntity.teleport(captureLocation);
                 ballEntity.setVelocity(new Vector(0, 0.4f, 0));
                 ballEntity.setGlowing(true);
 
-                settings.playEffect(BallEffectType.CATCH, e.getEntity().getLocation());
+                settings.playEffect(BallEffectType.CATCH, captureLocation);
 
                 showMessageFeedback(player, ballEntity, "catch-success", Settings.lang.getColored("caugth-successfully"));
 
@@ -210,14 +216,12 @@ public class BallsEventsListener implements Listener
         }
         else
         {
-            ballEntity.teleport(ballsByPlayer.get(PBCatch));
+            ballEntity.teleport(player);
             ballEntity.setVelocity(new Vector(0, 0, 0));
 
             ActionBar.send(player, Settings.lang.getColored("cant-catch-with-this-ball"));
         }
 
-        ballsByPlayer.remove(PBCatch);
-        balls.remove(PBCatch);
     }
 
     @EventHandler
@@ -230,26 +234,20 @@ public class BallsEventsListener implements Listener
 
         int PBSpawn = projectile.getMetadata("PBSpawn").get(0).asInt();
 
-        Item drop = balls.get(PBSpawn);
-        Player player = ballsByPlayer.get(PBSpawn);
-
+        Item drop = balls.remove(PBSpawn);
+        Player player = ballsByPlayer.remove(PBSpawn);
+        Location impact = projectile.getLocation();
         projectile.remove();
 
-        InvUtil.decrementAmountMainHand(player);
-
-
-        if (!LocationUtil.canBreak(projectile.getLocation().getBlock(), player))
+        if (drop == null || !drop.isValid()) return;
+        if (player == null || !player.isOnline() || player.getWorld() != impact.getWorld())
         {
-            drop.teleport(player);
             drop.setVelocity(new Vector(0, 0, 0));
-
-            balls.remove(PBSpawn);
-            ballsByPlayer.remove(PBSpawn);
             return;
         }
 
         Raycast ray = new Raycast(player, 30);
-        Location finalLoc = projectile.getLocation();
+        Location finalLoc = impact;
         if (ray.compute(Raycast.RaycastType.BLOCK) && ray.hasHitBlock())
         {
             Block finalBlockLoc = ray.getHitBlock();
@@ -272,20 +270,57 @@ public class BallsEventsListener implements Listener
             }
         }
 
-        Ball.freeMob(drop, finalLoc);
-
-        Ball ballSettings = Main.inst.ballsManager.byItemStack(drop.getItemStack());
-        ballSettings.playEffect(BallEffectType.FREE, e.getEntity().getLocation());
-
-        if (Ball.getUsages(drop.getItemStack()) <= 0)
+        Block impactBlock = impact.getBlock();
+        Block releaseBlock = finalLoc.getBlock();
+        if (!LocationUtil.canBreak(impactBlock, player)
+                || (!impactBlock.equals(releaseBlock) && !LocationUtil.canBreak(releaseBlock, player)))
         {
-            player.playSound(player.getLocation(), Sound.ITEM_BREAK.playSound(), 1, 1);
-            showMessageFeedback(player, "ball-usages-over", Settings.lang.getColored("ball-usages-over"));
-            drop.remove();
+            drop.teleport(player);
+            drop.setVelocity(new Vector(0, 0, 0));
+            return;
         }
 
-        balls.remove(PBSpawn);
-        ballsByPlayer.remove(PBSpawn);
+        ItemStack original = drop.getItemStack();
+        Ball ballSettings = Main.inst.ballsManager.byItemStack(original);
+        ItemStack emptyBall;
+        Entity spawned;
+        try {
+            emptyBall = Ball.getUsages(original) > 0 ? Ball.removeMob(original.clone()) : null;
+            spawned = Ball.freeMob(drop, finalLoc);
+        } catch (RuntimeException error) {
+            Main.inst.getLogger().log(Level.WARNING, "Could not release captured mob", error);
+            returnFailedRelease(drop, player, ballSettings, finalLoc);
+            return;
+        }
+
+        // World.spawn fires CreatureSpawnEvent synchronously. A cancelled spawn is not valid.
+        if (spawned == null || !spawned.isValid()) {
+            returnFailedRelease(drop, player, ballSettings, finalLoc);
+            return;
+        }
+
+        if (emptyBall == null) {
+            drop.remove();
+            ParticleType.of("ITEM_CRACK").spawn(spawned.getWorld(), spawned.getLocation(), 1, original);
+            player.playSound(player.getLocation(), Sound.ITEM_BREAK.playSound(), 1, 1);
+            showMessageFeedback(player, "ball-usages-over", Settings.lang.getColored("ball-usages-over"));
+        } else {
+            drop.setItemStack(emptyBall);
+            drop.setCustomNameVisible(false);
+            if (Settings.returnToInvFree) {
+                drop.setPickupDelay(0);
+                drop.teleport(player);
+                drop.setVelocity(new Vector(0, 0, 0));
+            }
+        }
+        ballSettings.playEffect(BallEffectType.FREE, impact);
+    }
+
+    private void returnFailedRelease(Item drop, Player player, Ball settings, Location location) {
+        drop.setVelocity(new Vector(0, 0, 0));
+        drop.teleport(location);
+        settings.playEffect(BallEffectType.NOT_SPAWNED, location);
+        player.sendMessage(Settings.lang.getColored("failed-to-spawn-mob"));
     }
 
     @EventHandler
@@ -301,7 +336,12 @@ public class BallsEventsListener implements Listener
 
         int PBCatch = projectile.getMetadata("PBCatch").get(0).asInt();
 
-        Item ballEntity = (Item) balls.get(PBCatch);
+        Item ballEntity = balls.remove(PBCatch);
+        Player player = ballsByPlayer.remove(PBCatch);
+        if (ballEntity == null || !ballEntity.isValid()) {
+            projectile.remove();
+            return;
+        }
         ballEntity.setVelocity(new Vector(0, 0.1f, 0));
         ballEntity.teleport(projectile.getLocation());
 
@@ -324,61 +364,10 @@ public class BallsEventsListener implements Listener
         }
         else
         {
-            Player player = ballsByPlayer.get(PBCatch);
-            showMessageFeedback(player, "ball-usages-over", Settings.lang.getColored("missed-catch-no-usages"));
+            if (player != null)
+                showMessageFeedback(player, "ball-usages-over", Settings.lang.getColored("missed-catch-no-usages"));
             ballEntity.remove();
         }
-
-        balls.remove(PBCatch);
-        ballsByPlayer.remove(PBCatch);
-
-    }
-
-    @EventHandler(priority = EventPriority.MONITOR)
-    private void spawnEvent(CreatureSpawnEvent e)
-    {
-        if (e.getSpawnReason() != CreatureSpawnEvent.SpawnReason.CUSTOM)
-            return;
-
-        if (!ballsByMob.containsKey(e.getEntity().getUniqueId()))
-            return;
-
-        Item drop = ballsByMob.get(e.getEntity().getUniqueId());
-        if (!e.isCancelled()) // If the mob has been spawned then I have to eliminate the ball from the ground and spawn an empty one
-        {
-            drop.remove();
-
-            if (Ball.getUsages(drop.getItemStack()) <= 0)
-            {
-                ParticleType.of("ITEM_CRACK").spawn(e.getEntity().getWorld(), e.getEntity().getLocation(), 1, drop.getItemStack());
-                return;
-            }
-            else
-            {
-                Item newPoke = drop.getWorld().dropItem(drop.getLocation(), Ball.removeMob(drop.getItemStack()));
-                newPoke.setCustomNameVisible(false);
-                if (Settings.returnToInvFree)
-                {
-                    newPoke.setPickupDelay(0);
-                    newPoke.teleport(ballsByPlayer.get(drop.getEntityId()));
-                    newPoke.setVelocity(new Vector(0, 0, 0));
-                }
-
-            }
-
-        }
-        else // Otherwise I don't eliminate the ball otherwise the player would lose the ball without having freed the mob
-        {
-            drop.setVelocity(new Vector(0, 0, 0));
-            drop.teleport(e.getLocation());
-            Ball ballSettings = Main.inst.ballsManager.byItemStack(drop.getItemStack());
-            ballSettings.playEffect(BallEffectType.NOT_SPAWNED, e.getLocation());
-
-            ballsByPlayer.get(drop.getEntityId()).sendMessage(Settings.lang.getColored("failed-to-spawn-mob"));
-        }
-
-        ballsByMob.remove(e.getEntity().getUniqueId());
-        ballsByPlayer.remove(e.getEntity().getEntityId());
     }
 
     @EventHandler

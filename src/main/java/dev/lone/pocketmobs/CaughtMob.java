@@ -56,7 +56,6 @@ public class CaughtMob
 
             newEntity.setMetadata("SpawnedWithPB", new FixedMetadataValue(Main.inst, true));
 
-            BallsEventsListener.ballsByMob.put(newEntity.getUniqueId(), item);
         });
 
         return entity;

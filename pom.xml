@@ -78,28 +78,6 @@
                     </execution>
                 </executions>
             </plugin>
-            <plugin>
-                <groupId>org.apache.maven.plugins</groupId>
-                <artifactId>maven-antrun-plugin</artifactId>
-                <version>3.1.0</version>
-                <executions>
-                    <execution>
-                        <phase>package</phase>
-                        <configuration>
-                            <target>
-                                <!-- Copy JAR to multiple directories -->
-                                <copy file="${project.basedir}/target/PocketMobs.jar" todir="C:/Progetti/Minecraft/TestServer/1.20.6/plugins/"/>
-                                <copy file="${project.basedir}/target/PocketMobs.jar" todir="C:/Progetti/Minecraft/TestServer/1.21/plugins/"/>
-                                <copy file="${project.basedir}/target/PocketMobs.jar" todir="C:/Progetti/Minecraft/TestServer/1.21.1/plugins/"/>
-                                <copy file="${project.basedir}/target/PocketMobs.jar" todir="C:/Progetti/Minecraft/TestServer/1.21.3/plugins/"/>
-                            </target>
-                        </configuration>
-                        <goals>
-                            <goal>run</goal>
-                        </goals>
-                    </execution>
-                </executions>
-            </plugin>
         </plugins>
         <resources>
             <resource>
@@ -112,7 +90,7 @@
     <repositories>
         <repository>
             <id>papermc</id>
-            <url>https://papermc.io/repo/repository/maven-public/</url>
+            <url>https://repo.papermc.io/repository/maven-public/</url>
         </repository>
         <repository>
             <id>jitpack.io</id>
